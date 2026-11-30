@@ -30,6 +30,7 @@ os.environ.update({
     "ALLOWED_CHAT_IDS": str(CHAT),
     "WEBHOOK_SECRET": "test_webhook_secret_123456",
     "STORE_TZ": "Europe/Madrid",
+    "MORNING_ON_ACTIVITY": "0",
 })
 os.environ.pop("PROXY_URL", None)
 

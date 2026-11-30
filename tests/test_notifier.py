@@ -150,6 +150,36 @@ def test_plan_only_for_external_alarm(client, auth, tg, monkeypatch):
     tg.calls.clear()
     at(monkeypatch, 9)
     r = client.post("/__daily?part=plan", headers={"X-Deploy-Secret": "s3cret-value-123456"}).get_json()
-    assert r["plan_sent_to"] == 1 and "backup" not in r
+    assert r["plan_sent_to"] == 1 and r["backup"] == "не запрашивалась"
     assert len(plans(tg)) == 1 and "SendDocument" not in tg.names()
+
+
+def test_daily_answers_fast_and_backup_goes_after(client, auth, tg, monkeypatch):
+    """Будильник получает ответ сразу (план), а резервная копия уходит уже после ответа."""
+    monkeypatch.setenv("DEPLOY_SECRET", "s3cret-value-123456")
+    add_product(client, auth, expiry_days=1)
+    flask_app.run(flask_app.notifier.db.set_setting("backup_chat_id", "7"))
+    tg.calls.clear()
+    at(monkeypatch, 9)
+    r = client.post("/__daily", headers={"X-Deploy-Secret": "s3cret-value-123456"})
+    assert r.get_json()["plan_sent_to"] == 1 and "после ответа" in r.get_json()["backup"]
+    assert "SendDocument" not in tg.names()          # пока ответ не закрыт — копии ещё нет
+    r.close()
+    assert "SendDocument" in tg.names()
+
+
+def test_morning_plan_on_first_activity_if_alarm_missed(client, auth, tg, monkeypatch):
+    """Будильник не сработал — план уйдёт, как только кто-то откроет приложение после 9:00."""
+    monkeypatch.setenv("MORNING_ON_ACTIVITY", "1")
+    monkeypatch.setattr(flask_app, "_morning_checked_day", None)
+    add_product(client, auth, expiry_days=1)
+    tg.calls.clear()
+    at(monkeypatch, 8)
+    client.get("/api/state", headers=auth).close()
+    assert plans(tg) == []                            # до 9:00 — ничего
+    at(monkeypatch, 10)
+    client.get("/api/state", headers=auth).close()
+    assert len(plans(tg)) == 1
+    client.get("/api/state", headers=auth).close()   # повторно — не дублирует
+    assert len(plans(tg)) == 1
 

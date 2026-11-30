@@ -63,19 +63,60 @@ def _check_deploy_secret():
         abort(403)
 
 
+def _backup_later(response):
+    """Резервная копия — уже после ответа: внешний будильник (cron-job.org, лимит 30 с) не ждёт её."""
+    def go():
+        try:
+            run(notifier.send_backup(max_fetch=60))
+        except Exception:
+            logging.exception("Резервная копия не удалась")
+    response.call_on_close(go)
+    return response
+
+
 @app.post("/__daily")
 def daily():
-    """Утренний запуск по расписанию GitHub (см. .github/workflows/morning.yml).
-    Можно вызывать сколько угодно раз: до 9:00 по Мадриду и после уже сделанного — пропуск."""
+    """Утренний запуск: cron-job.org в 9:00 (главный) и GitHub по расписанию (запасной).
+    Можно вызывать сколько угодно раз: до 9:00 по Мадриду и после уже сделанного — пропуск.
+    Отвечает быстро (план), резервная копия отправляется после ответа."""
     _check_deploy_secret()
     force = request.args.get("force") == "1"
-    plan_only = request.args.get("part") == "plan"   # cron-job.org: только план, быстро (< 30 с)
+    plan_only = request.args.get("part") == "plan"
     try:
-        report = run(notifier.morning_routine(force=force, max_fetch=60, with_backup=not plan_only))
+        report = run(notifier.morning_routine(force=force, max_fetch=60, with_backup=False))
     except Exception as e:
         logging.exception("Утренний запуск не удался")
         return jsonify(ok=False, error=str(e)), 500
-    return jsonify(ok=True, **report)
+    resp = jsonify(ok=True, backup="отправляется после ответа" if not plan_only else "не запрашивалась", **report)
+    return resp if plan_only else _backup_later(resp)
+
+
+# Подстраховка: если будильник не сработал, утренний план уйдёт при первом действии сотрудников
+# после 9:00 (открыли приложение или написали в группу) — уже после ответа, никого не задерживая.
+_morning_checked_day = None
+
+
+@app.after_request
+def _morning_on_activity(response):
+    global _morning_checked_day
+    if request.path not in ("/webhook", "/api/state") or response.status_code != 200:
+        return response
+    if os.getenv("MORNING_ON_ACTIVITY", "1") != "1":     # в тестах выключено, проверяется отдельно
+        return response
+    now = notifier.now()
+    if _morning_checked_day == now.date() or not (cfg.notify_time <= now.time() < notifier.window_end()):
+        return response
+
+    def go():
+        global _morning_checked_day
+        try:
+            report = run(notifier.morning_routine(max_fetch=60))
+            if report.get("skipped") or report.get("plan_sent_to") is not None:
+                _morning_checked_day = now.date()
+        except Exception:
+            logging.exception("Утренний план по активности не удался")
+    response.call_on_close(go)
+    return response
 
 
 @app.post("/__deploy")
