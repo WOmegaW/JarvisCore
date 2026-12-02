@@ -278,7 +278,7 @@
   <div class="hero">
     <div class="brand">
       <div class="logo" data-icon="basket"></div>
-      <div><h1>MixMarkt <span>Base</span></h1><div class="sub">Учёт сроков годности</div></div>
+      <div><h1 id="store-title">MixMarkt <span>Base</span></h1><div class="sub">Учёт сроков годности</div></div>
     </div>
     <div class="hello" id="hello"></div>
   </div>
@@ -396,6 +396,17 @@ function fillIcons(root = document) { root.querySelectorAll("[data-icon]").forEa
 fillIcons();
 
 // своя тема: светлая или тёмная — по настройке Telegram, цвета — фирменные
+// название магазина в шапке; последнее слово — жёлтым
+function setStoreTitle(name) {
+  name = String(name || "MixMarkt Base").trim();
+  const i = name.lastIndexOf(" ");
+  const h = $("store-title");
+  h.textContent = i > 0 ? name.slice(0, i) + " " : "";
+  const sp = document.createElement("span"); sp.textContent = i > 0 ? name.slice(i + 1) : name;
+  h.appendChild(sp);
+  document.title = name + " — учёт сроков";
+}
+
 function applyTheme() {
   const dark = tg && tg.colorScheme ? tg.colorScheme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
   document.documentElement.dataset.theme = dark ? "dark" : "light";
@@ -560,6 +571,7 @@ async function load() {
   }
   if (screen !== "add" && reloadIfOutdated(state.app_version)) return false;   // форму не теряем
   $("loading").classList.add("hidden");
+  setStoreTitle(state.store_name);
   $("hello").textContent = `Привет, ${state.me}! Скидка ${state.discount_percent}% ставится за ${days(state.discount_days)} до конца срока.`;
   renderList();
   return true;

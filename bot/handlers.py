@@ -48,7 +48,8 @@ HELP = (
     "/sold <code>N</code> — отметить, что товар №N продан\n"
     "/del <code>N</code> — удалить ошибочную запись\n"
     "/check — проверить сроки прямо сейчас\n"
-    "/backup — резервная копия всех товаров (присылается в личный чат, настройка — /backup_here)\n"
+    "/backup — резервная копия товаров магазина (администратору в личку, настройка — /backup_here)\n"
+    "/store_name <code>Название</code> — название магазина в приложении\n"
     "/cancel — отменить добавление\n"
     "/id — ID этого чата"
 )
@@ -78,7 +79,12 @@ async def download_photo(bot: Bot, file_id: str) -> bytes | None:
 # ---------- общие команды ----------
 
 @router.message(Command("start", "help"))
-async def cmd_help(message: Message, cfg: Config):
+async def cmd_help(message: Message, cfg: Config, db: Database):
+    if message.chat.type != "private" and not await db.get_store(message.chat.id):
+        await message.answer("🏪 Этот магазин ещё не подключён к боту.\n"
+                             "Напишите /connect — владелец бота получит запрос и подключит магазин "
+                             "с его собственной, отдельной базой товаров.")
+        return
     await message.answer(HELP.format(days=cfg.discount_days_before, pct=cfg.discount_percent))
 
 
@@ -101,56 +107,198 @@ async def cmd_app(message: Message, notifier: Notifier):
     )
 
 
-# ---------- резервные копии ----------
+# ---------- магазины: подключение, владелец, название ----------
 
-async def is_staff(bot: Bot, cfg: Config, user_id: int) -> bool:
-    """Состоит ли человек в рабочей группе (для команд в личном чате)."""
-    if not cfg.allowed_chat_ids:
-        return True
-    for chat_id in cfg.allowed_chat_ids:
+ADMIN_STATUSES = ("creator", "administrator")
+
+
+async def is_owner(db: Database, cfg: Config, user_id: int) -> bool:
+    return user_id in cfg.owner_ids or user_id in await db.owner_ids()
+
+
+async def admin_stores(bot: Bot, db: Database, user_id: int) -> list[dict]:
+    """Магазины, в группах которых человек — администратор (им приходят резервные копии)."""
+    out = []
+    for st in await db.list_stores():
         try:
-            m = await bot.get_chat_member(chat_id, user_id)
-            if m.status in ("creator", "administrator", "member", "restricted"):
-                return True
+            m = await bot.get_chat_member(st["chat_id"], user_id)
+            if m.status in ADMIN_STATUSES:
+                out.append(st)
         except Exception:
             continue
-    return False
+    return out
 
+
+def store_title(st: dict | None, fallback: str = "магазин") -> str:
+    return (st or {}).get("name") or fallback
+
+
+@router.message(Command("connect"))
+async def cmd_connect(message: Message, bot: Bot, cfg: Config, db: Database):
+    if message.chat.type == "private":
+        await message.answer("Команду /connect нужно написать в <b>группе магазина</b>, куда добавлен бот.")
+        return
+    if await db.get_store(message.chat.id):
+        await message.reply("✅ Этот магазин уже подключён. Приложение: /app")
+        return
+    owners = set(cfg.owner_ids) | await db.owner_ids()
+    if not owners:
+        await message.reply("Владелец бота ещё не назначен — подключить магазин пока некому.")
+        return
+    title = html.escape(message.chat.title or "Без названия")
+    kb = InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="✅ Подключить", callback_data=f"store_ok:{message.chat.id}"),
+        InlineKeyboardButton(text="❌ Отклонить", callback_data=f"store_no:{message.chat.id}"),
+    ]])
+    sent = 0
+    for owner in owners:
+        try:
+            await bot.send_message(owner, f"🏪 <b>Запрос на подключение магазина</b>\n\nГруппа: <b>{title}</b>\n"
+                                          f"Просит: {html.escape(who(message))}\n\nУ магазина будет своя отдельная база "
+                                          f"товаров — другие магазины её не увидят.", reply_markup=kb)
+            sent += 1
+        except Exception:
+            continue
+    await message.reply("📨 Запрос отправлен владельцу бота. Как только он подтвердит, магазин заработает."
+                        if sent else "Не получилось связаться с владельцем бота — пусть он напишет боту в личку /start.")
+
+
+@router.callback_query(F.data.startswith("store_ok:") | F.data.startswith("store_no:"))
+async def on_store_request(cb: CallbackQuery, bot: Bot, cfg: Config, db: Database):
+    if not await is_owner(db, cfg, cb.from_user.id):
+        await cb.answer("Подключать магазины может только владелец бота", show_alert=True)
+        return
+    action, raw = cb.data.split(":", 1)
+    chat_id = int(raw)
+    msg = cb.message if isinstance(cb.message, Message) else None
+    if action == "store_no":
+        await cb.answer("Отклонено")
+        if msg:
+            await msg.edit_text((msg.html_text or "") + "\n\n<b>❌ Отклонено</b>")
+        try:
+            await bot.send_message(chat_id, "❌ Владелец бота отклонил подключение этого магазина.")
+        except Exception:
+            pass
+        return
+    try:
+        chat = await bot.get_chat(chat_id)
+        title = chat.title
+    except Exception:
+        title = None
+    await db.add_store(chat_id, title, who(cb))
+    await cb.answer("Магазин подключён ✅")
+    if msg:
+        await msg.edit_text((msg.html_text or "") + "\n\n<b>✅ Подключён</b>")
+    try:
+        await bot.send_message(chat_id, "✅ <b>Магазин подключён!</b> У вас своя отдельная база товаров.\n\n"
+                                        "📱 Приложение — /app (закрепите сообщение с кнопкой)\n"
+                                        "🏷 Название в приложении — /store_name Название\n"
+                                        "💾 Резервные копии — администратор группы пишет мне в личку /backup_here\n"
+                                        "❓ Все команды — /help")
+    except Exception:
+        pass
+
+
+@router.message(Command("owner"))
+async def cmd_owner(message: Message, bot: Bot, cfg: Config, db: Database):
+    """Назначить владельца бота (тот, кто подтверждает подключение новых магазинов). Только если
+    владельца ещё нет и человек — администратор уже подключённого магазина."""
+    uid = message.from_user.id
+    if await is_owner(db, cfg, uid):
+        await message.answer("👑 Вы — владелец бота: вам приходят запросы на подключение магазинов. Список: /stores")
+        return
+    if set(cfg.owner_ids) | await db.owner_ids():
+        await message.answer("Владелец бота уже назначен.")
+        return
+    if not await admin_stores(bot, db, uid):
+        await message.answer("Стать владельцем может только администратор группы уже подключённого магазина.")
+        return
+    await db.add_owner(uid)
+    await message.answer("👑 Готово! Теперь вы — владелец бота: запросы на подключение новых магазинов будут приходить сюда.")
+
+
+@router.message(Command("stores"))
+async def cmd_stores(message: Message, cfg: Config, db: Database):
+    if not await is_owner(db, cfg, message.from_user.id):
+        await message.answer("Список магазинов видит только владелец бота.")
+        return
+    stores = await db.list_stores()
+    lines = [f"🏪 <b>Подключённые магазины ({len(stores)})</b>\n"]
+    for st in stores:
+        n = len(await db.list_open(st["chat_id"]))
+        lines.append(f"• {html.escape(store_title(st, 'без названия'))} — товаров на полке: {n}")
+    lines.append("\nНовый магазин: добавьте бота в его группу и напишите там /connect.")
+    await message.answer("\n".join(lines))
+
+
+@router.message(Command("store_name"))
+async def cmd_store_name(message: Message, command: CommandObject, bot: Bot, db: Database):
+    if message.chat.type == "private":
+        await message.answer("Название меняют в группе магазина: /store_name Название")
+        return
+    name = (command.args or "").strip()[:40]
+    if not name:
+        st = await db.get_store(message.chat.id)
+        await message.reply(f"Сейчас: <b>{html.escape(store_title(st, 'без названия'))}</b>\n"
+                            "Поменять: /store_name Новое название")
+        return
+    try:
+        m = await bot.get_chat_member(message.chat.id, message.from_user.id)
+        if m.status not in ADMIN_STATUSES:
+            await message.reply("Название может поменять только администратор группы.")
+            return
+    except Exception:
+        pass
+    await db.set_store_name(message.chat.id, name)
+    await message.reply(f"🏷 Название магазина: <b>{html.escape(name)}</b> — оно будет в шапке приложения.")
+
+
+# ---------- резервные копии (у каждого магазина — своя) ----------
 
 @router.message(Command("backup_here"))
-async def cmd_backup_here(message: Message, bot: Bot, cfg: Config, db: Database, notifier: Notifier):
+async def cmd_backup_here(message: Message, bot: Bot, db: Database, notifier: Notifier):
     if message.chat.type != "private":
         await message.reply("Напишите /backup_here мне в <b>личный чат</b> — туда я буду присылать копии.")
         return
-    if not await is_staff(bot, cfg, message.from_user.id):
-        await message.answer("Резервные копии доступны только сотрудникам рабочей группы.")
+    stores = await admin_stores(bot, db, message.from_user.id)
+    if not stores:
+        await message.answer("Резервные копии получает администратор группы магазина. "
+                             "Попросите владельца группы сделать вас администратором.")
         return
-    await db.set_setting("backup_chat_id", str(message.chat.id))
+    for st in stores:
+        await db.set_setting(f"backup_chat_id:{st['chat_id']}", str(message.chat.id))
+    names = ", ".join(html.escape(store_title(st)) for st in stores)
     await message.answer(
-        "💾 Готово! Каждое утро буду присылать сюда резервную копию: база, таблица для Excel и фото "
-        "всех товаров. Telegram хранит эти файлы бессрочно.\n\nСейчас пришлю первую копию…"
+        f"💾 Готово! Каждое утро буду присылать сюда резервную копию магазина: <b>{names}</b> — "
+        "база, таблица для Excel и фото товаров. Telegram хранит эти файлы бессрочно.\n\nСейчас пришлю…"
     )
-    try:
-        await notifier.send_backup(force=True, max_fetch=40)
-    except Exception as e:
-        await message.answer(f"Не получилось собрать копию: {html.escape(str(e))}. Попробуйте /backup позже.")
+    for st in stores:
+        try:
+            await notifier.send_backup(st["chat_id"], force=True, max_fetch=40)
+        except Exception as e:
+            await message.answer(f"Не получилось собрать копию: {html.escape(str(e))}. Попробуйте /backup позже.")
 
 
 @router.message(Command("backup"))
-async def cmd_backup(message: Message, bot: Bot, cfg: Config, db: Database, notifier: Notifier):
-    if message.chat.type == "private" and not await is_staff(bot, cfg, message.from_user.id):
-        await message.answer("Резервные копии доступны только сотрудникам рабочей группы.")
+async def cmd_backup(message: Message, bot: Bot, db: Database, notifier: Notifier):
+    if message.chat.type == "private":
+        chats = [st["chat_id"] for st in await admin_stores(bot, db, message.from_user.id)]
+        if not chats:
+            await message.answer("Резервные копии доступны только администраторам групп магазинов.")
+            return
+    else:
+        chats = [message.chat.id]
+    if not [c for c in chats if await db.get_setting(f"backup_chat_id:{c}")]:
+        await message.reply("Сначала администратор группы пишет мне /backup_here в <b>личный чат</b> — туда придёт копия.")
         return
-    if not await db.get_setting("backup_chat_id"):
-        await message.reply("Сначала напишите мне /backup_here в <b>личный чат</b> — туда я пришлю копию.")
-        return
-    try:
-        await notifier.send_backup(force=True, max_fetch=40)
-    except Exception as e:
-        await message.reply(f"Не получилось собрать копию: {html.escape(str(e))}")
-        return
+    for c in chats:
+        try:
+            await notifier.send_backup(c, force=True, max_fetch=40)
+        except Exception as e:
+            await message.reply(f"Не получилось собрать копию: {html.escape(str(e))}")
+            return
     if message.chat.type != "private":
-        await message.reply("💾 Резервная копия отправлена владельцу в личный чат.")
+        await message.reply("💾 Резервная копия отправлена администратору магазина в личный чат.")
 
 
 @router.message(Command("id"))

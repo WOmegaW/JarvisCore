@@ -43,6 +43,15 @@ CREATE TABLE IF NOT EXISTS events (
 );
 CREATE INDEX IF NOT EXISTS idx_events_chat ON events(chat_id, at);
 
+-- подключённые магазины (каждый — своя группа Telegram и своя база товаров)
+CREATE TABLE IF NOT EXISTS stores (
+    chat_id   INTEGER PRIMARY KEY,
+    name      TEXT,
+    added_at  TEXT NOT NULL DEFAULT (datetime('now')),
+    added_by  TEXT,
+    active    INTEGER NOT NULL DEFAULT 1
+);
+
 -- настройки бота (куда слать резервные копии и т.п.)
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
@@ -150,6 +159,61 @@ class Database:
     async def log(self, p: Product, kind: str, qty: int | None, by: str | None) -> None:
         await self._exec("INSERT INTO events (product_id, chat_id, kind, qty, by) VALUES (?, ?, ?, ?, ?)",
                          (p.id, p.chat_id, kind, qty, by))
+
+    # ---------- магазины ----------
+
+    async def ensure_stores(self, allowed_chat_ids=()) -> None:
+        """Один раз при обновлении до нескольких магазинов: группы из настроек и все группы, где уже
+        есть товары, становятся подключёнными магазинами; общая настройка резервной копии
+        переносится на каждый из них, а её получатель — владелец бота."""
+        async with aiosqlite.connect(self.path) as db:
+            async with db.execute("SELECT value FROM settings WHERE key = 'stores_v1'") as cur:
+                if await cur.fetchone():
+                    return
+            chats = set(allowed_chat_ids)
+            async with db.execute("SELECT DISTINCT chat_id FROM products") as cur:
+                chats |= {r[0] for r in await cur.fetchall()}
+            for i, chat in enumerate(sorted(chats)):
+                await db.execute("INSERT OR IGNORE INTO stores (chat_id, name, added_by) VALUES (?, ?, ?)",
+                                 (chat, "MixMarkt Base" if i == 0 else None, "обновление"))
+            async with db.execute("SELECT value FROM settings WHERE key = 'backup_chat_id'") as cur:
+                row = await cur.fetchone()
+            if row and row[0]:
+                for chat in chats:
+                    await db.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)",
+                                     (f"backup_chat_id:{chat}", row[0]))
+                await db.execute("INSERT OR IGNORE INTO settings (key, value) VALUES ('owner_ids', ?)", (row[0],))
+            await db.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('stores_v1', '1')")
+            await db.commit()
+
+    async def list_stores(self) -> list[dict]:
+        async with aiosqlite.connect(self.path) as db:
+            db.row_factory = aiosqlite.Row
+            async with db.execute("SELECT * FROM stores WHERE active = 1 ORDER BY added_at, chat_id") as cur:
+                return [dict(r) for r in await cur.fetchall()]
+
+    async def get_store(self, chat_id: int) -> dict | None:
+        async with aiosqlite.connect(self.path) as db:
+            db.row_factory = aiosqlite.Row
+            async with db.execute("SELECT * FROM stores WHERE chat_id = ? AND active = 1", (chat_id,)) as cur:
+                r = await cur.fetchone()
+        return dict(r) if r else None
+
+    async def add_store(self, chat_id: int, name: str | None, by: str | None) -> None:
+        await self._exec("INSERT INTO stores (chat_id, name, added_by, active) VALUES (?, ?, ?, 1) "
+                         "ON CONFLICT(chat_id) DO UPDATE SET active = 1, name = COALESCE(excluded.name, stores.name)",
+                         (chat_id, name, by))
+
+    async def set_store_name(self, chat_id: int, name: str) -> None:
+        await self._exec("UPDATE stores SET name = ? WHERE chat_id = ?", (name, chat_id))
+
+    async def owner_ids(self) -> set[int]:
+        raw = await self.get_setting("owner_ids") or ""
+        return {int(x) for x in raw.split(",") if x.strip().lstrip("-").isdigit()}
+
+    async def add_owner(self, user_id: int) -> None:
+        ids = await self.owner_ids() | {user_id}
+        await self.set_setting("owner_ids", ",".join(str(i) for i in sorted(ids)))
 
     # ---------- настройки ----------
 

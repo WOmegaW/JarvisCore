@@ -34,8 +34,10 @@ def _fail(method):
 @app.post("/__test/reset")
 def _reset():
     con = sqlite3.connect(os.environ["DB_PATH"])
-    for t in ("products", "events", "fsm", "settings", "sqlite_sequence"):
+    for t in ("products", "events", "fsm", "settings", "sqlite_sequence", "stores"):
         con.execute(f"DELETE FROM {t}")
+    con.execute("INSERT INTO stores (chat_id, name) VALUES (?, 'MixMarkt Base')", (int(os.environ["ALLOWED_CHAT_IDS"]),))
+    con.execute("INSERT INTO settings (key, value) VALUES ('stores_v1', '1')")
     con.commit()
     con.close()
     import shutil

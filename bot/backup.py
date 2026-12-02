@@ -20,16 +20,19 @@ from datetime import date
 MAX_ZIP_BYTES = 45 * 1024 * 1024   # Telegram принимает от бота файлы до 50 МБ
 PHOTO_SIZE = 480
 
-README = """MixAlmacén — резервная копия учёта сроков ({day})
+README = """{store} — резервная копия учёта сроков ({day})
 
 Что внутри:
-  expiry.db     — полная база бота (товары, количества, кто что отметил).
+  expiry.db     — база товаров магазина (сроки, кто что отметил).
   товары.csv    — те же товары таблицей. Открывается в Excel, Google Таблицах, Numbers.
   фото/         — фото товаров: «номер_штрихкод.jpg».
 
 Товаров в копии: {total} (на полке: {open}). Фото: {photos}.
 
-Как восстановить бота из этой копии (PythonAnywhere → Bash):
+Восстановление трогает только магазин(ы) из этой копии — товары других
+магазинов остаются как были.
+
+Как восстановить из этой копии (PythonAnywhere → Bash):
   1. Загрузите этот zip в папку ~/JarvisCore (вкладка Files → Upload a file).
   2. Выполните:
        cd ~/JarvisCore && ~/venv/bin/python -m bot.restore {name}
@@ -68,17 +71,35 @@ def _thumb(path: str) -> bytes | None:
 STATUS_RU = {"active": "на полке", "discounted": "уценён", "written_off": "списан", "sold": "продан"}
 
 
+def _slug(text: str | None) -> str:
+    import re
+    s = re.sub(r"[^0-9A-Za-zА-Яа-яЁё]+", "-", text or "").strip("-").lower()
+    return s[:30] or "magazin"
+
+
 def build_backup(db_path: str, photo_dir: str, today: date | None = None,
-                 fetch_photo=None, max_fetch: int | None = None) -> tuple[bytes, str, dict]:
-    """Собирает архив. fetch_photo(file_id) -> bytes | None — докачать фото, которого нет
-    на диске (например, у товаров, внесённых через чат). Возвращает (zip, имя, статистика)."""
+                 fetch_photo=None, max_fetch: int | None = None,
+                 store_chat: int | None = None, store_name: str | None = None) -> tuple[bytes, str, dict]:
+    """Собирает архив. store_chat — только товары ЭТОГО магазина (у каждого магазина своя копия,
+    чужих товаров в ней нет). fetch_photo(file_id) -> bytes | None — докачать фото, которого нет
+    на диске. Возвращает (zip, имя, статистика)."""
     today = today or date.today()
-    name = f"mixalmacen-backup-{today.isoformat()}.zip"
+    name = (f"backup-{_slug(store_name)}-{today.isoformat()}.zip" if store_chat is not None
+            else f"mixalmacen-backup-{today.isoformat()}.zip")
     with tempfile.TemporaryDirectory() as tmp:
         db_copy = os.path.join(tmp, "expiry.db")
         _consistent_copy(db_path, db_copy)
         con = sqlite3.connect(db_copy)
         con.row_factory = sqlite3.Row
+        if store_chat is not None:
+            # из копии убираем всё чужое: другие магазины, их настройки, черновики, владельцев
+            con.execute("DELETE FROM products WHERE chat_id != ?", (store_chat,))
+            con.execute("DELETE FROM events WHERE chat_id != ?", (store_chat,))
+            con.execute("DELETE FROM fsm")
+            con.execute("DELETE FROM stores WHERE chat_id != ?", (store_chat,))
+            con.execute("DELETE FROM settings WHERE key NOT LIKE ?", (f"%:{store_chat}",))
+            con.commit()
+            con.execute("VACUUM")
         rows = con.execute("SELECT * FROM products ORDER BY id").fetchall()
         con.close()
 
@@ -124,7 +145,8 @@ def build_backup(db_path: str, photo_dir: str, today: date | None = None,
                 z.writestr(f"фото/{r['id']}_{r['barcode']}.jpg", data)
                 stats["photos"] += 1
 
-            z.writestr("ПРОЧТИ.txt", README.format(day=today.strftime("%d.%m.%Y"), name=name, **stats))
+            z.writestr("ПРОЧТИ.txt", README.format(day=today.strftime("%d.%m.%Y"), name=name,
+                                                    store=store_name or "MixAlmacén", **stats))
         return buf.getvalue(), name, stats
 
 
@@ -135,32 +157,103 @@ def _ru_date(iso: str) -> str:
         return iso or ""
 
 
+def _cols(con: sqlite3.Connection, table: str) -> list[str]:
+    return [r[1] for r in con.execute(f"PRAGMA table_info({table})")]
+
+
 def restore_from_zip(zip_path: str, db_path: str, photo_dir: str) -> dict:
-    """Возвращает базу (и фото) из архива. Текущая база сохраняется рядом."""
+    """Возвращает товары (и фото) из архива. Трогает ТОЛЬКО магазины, которые есть в архиве:
+    их товары заменяются товарами из копии, остальные магазины остаются как были.
+    Подходит и для старых копий (один магазин, до подключения нескольких магазинов).
+    Текущая база перед восстановлением сохраняется рядом."""
     from datetime import datetime
+    from .db import SCHEMA
     with zipfile.ZipFile(zip_path) as z:
         names = set(z.namelist())
         if "expiry.db" not in names:
             raise ValueError("В архиве нет expiry.db — это не резервная копия бота")
-        with tempfile.TemporaryDirectory() as tmp:
-            z.extract("expiry.db", tmp)
-            restored = os.path.join(tmp, "expiry.db")
-            con = sqlite3.connect(restored)
-            n = con.execute("SELECT count(*) FROM products").fetchone()[0]
-            con.close()
-            os.makedirs(os.path.dirname(db_path) or ".", exist_ok=True)
-            saved = None
-            if os.path.exists(db_path):
-                saved = f"{db_path}.before-restore-{datetime.now():%Y%m%d-%H%M%S}"
-                _consistent_copy(db_path, saved)
-            _consistent_copy(restored, db_path)
-        photos = 0
+        os.makedirs(os.path.dirname(db_path) or ".", exist_ok=True)
         os.makedirs(photo_dir, exist_ok=True)
+        saved = None
+        if os.path.exists(db_path):
+            saved = f"{db_path}.before-restore-{datetime.now():%Y%m%d-%H%M%S}"
+            _consistent_copy(db_path, saved)
+        photos_by_old = {}
         for item in names:
             if item.startswith("фото/") and item.endswith(".jpg"):
                 pid = os.path.basename(item).split("_", 1)[0]
                 if pid.isdigit():
-                    with open(os.path.join(photo_dir, f"{pid}.jpg"), "wb") as f:
-                        f.write(z.read(item))
-                    photos += 1
-    return {"products": n, "photos": photos, "previous": saved}
+                    photos_by_old[int(pid)] = item
+
+        with tempfile.TemporaryDirectory() as tmp:
+            z.extract("expiry.db", tmp)
+            src = sqlite3.connect(os.path.join(tmp, "expiry.db"))
+            src.row_factory = sqlite3.Row
+            dst = sqlite3.connect(db_path)
+            dst.executescript(SCHEMA)
+            from .db import MIGRATIONS
+            have = set(_cols(dst, "products"))
+            for col, ddl in MIGRATIONS.items():
+                if col not in have:
+                    dst.execute(f"ALTER TABLE products ADD COLUMN {col} {ddl}")
+            src_tables = {r[0] for r in src.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+
+            p_cols = [c for c in _cols(src, "products") if c != "id" and c in set(_cols(dst, "products"))]
+            e_cols = ([c for c in _cols(src, "events") if c not in ("id", "product_id")
+                       and c in set(_cols(dst, "events"))] if "events" in src_tables else [])
+            chats = [r[0] for r in src.execute("SELECT DISTINCT chat_id FROM products")]
+            if "stores" in src_tables:
+                chats += [r[0] for r in src.execute("SELECT chat_id FROM stores") if r[0] not in chats]
+
+            n = photos = 0
+            with dst:
+                for chat in chats:
+                    # прежние товары этого магазина (и их фото) заменяются копией
+                    for (old_id,) in dst.execute("SELECT id FROM products WHERE chat_id = ?", (chat,)).fetchall():
+                        try:
+                            os.remove(os.path.join(photo_dir, f"{old_id}.jpg"))
+                        except OSError:
+                            pass
+                    dst.execute("DELETE FROM events WHERE chat_id = ?", (chat,))
+                    dst.execute("DELETE FROM products WHERE chat_id = ?", (chat,))
+
+                    store = None
+                    if "stores" in src_tables:
+                        store = src.execute("SELECT * FROM stores WHERE chat_id = ?", (chat,)).fetchone()
+                    dst.execute("INSERT INTO stores (chat_id, name, added_by, active) VALUES (?, ?, ?, 1) "
+                                "ON CONFLICT(chat_id) DO UPDATE SET active = 1, "
+                                "name = COALESCE(stores.name, excluded.name)",
+                                (chat, store["name"] if store else None, store["added_by"] if store else None))
+                    if "settings" in src_tables:
+                        for k, v in src.execute("SELECT key, value FROM settings WHERE key LIKE ?", (f"%:{chat}",)):
+                            dst.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", (k, v))
+
+                    id_map = {}
+                    for r in src.execute("SELECT * FROM products WHERE chat_id = ? ORDER BY id", (chat,)):
+                        cur = dst.execute(f"INSERT INTO products ({', '.join(p_cols)}) "
+                                          f"VALUES ({', '.join('?' * len(p_cols))})", [r[c] for c in p_cols])
+                        id_map[r["id"]] = cur.lastrowid
+                        n += 1
+                    if e_cols:
+                        for r in src.execute("SELECT * FROM events WHERE chat_id = ? ORDER BY id", (chat,)):
+                            if r["product_id"] in id_map:
+                                dst.execute(f"INSERT INTO events (product_id, {', '.join(e_cols)}) "
+                                            f"VALUES (?, {', '.join('?' * len(e_cols))})",
+                                            [id_map[r["product_id"]], *[r[c] for c in e_cols]])
+                    for old, new in id_map.items():
+                        if old in photos_by_old:
+                            with open(os.path.join(photo_dir, f"{new}.jpg"), "wb") as f:
+                                f.write(z.read(photos_by_old[old]))
+                            photos += 1
+            if "settings" in src_tables:
+                # старая копия (один магазин): получатель копий = владелец и получатель копий магазина
+                old = src.execute("SELECT value FROM settings WHERE key = 'backup_chat_id'").fetchone()
+                if old and old[0]:
+                    for chat in chats:
+                        dst.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)",
+                                    (f"backup_chat_id:{chat}", old[0]))
+                    dst.execute("INSERT OR IGNORE INTO settings (key, value) VALUES ('owner_ids', ?)", (old[0],))
+            dst.commit()
+            src.close()
+            dst.close()
+    return {"products": n, "photos": photos, "previous": saved, "stores": len(chats)}

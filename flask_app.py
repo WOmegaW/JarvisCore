@@ -67,7 +67,7 @@ def _backup_later(response):
     """Резервная копия — уже после ответа: внешний будильник (cron-job.org, лимит 30 с) не ждёт её."""
     def go():
         try:
-            run(notifier.send_backup(max_fetch=60))
+            run(notifier.send_all_backups(max_fetch=60))
         except Exception:
             logging.exception("Резервная копия не удалась")
     response.call_on_close(go)

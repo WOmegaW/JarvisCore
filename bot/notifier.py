@@ -108,9 +108,7 @@ class Notifier:
 
     async def group_chats(self) -> list[int]:
         """Группы, куда слать утренний план: из настроек, а если их нет — где есть товары."""
-        if self.cfg.allowed_chat_ids:
-            return sorted(self.cfg.allowed_chat_ids)
-        return sorted({p.chat_id for p in await self.db.list_all_open()})
+        return [st["chat_id"] for st in await self.db.list_stores()]
 
     def morning_text(self, items: list[Product], today: date) -> str:
         """«План на день» для группы: что списать, на что поставить скидку, что уже уценено."""
@@ -181,7 +179,7 @@ class Notifier:
                                      f"{self.window_end().strftime('%H:%M')}")
                 await self.run_checks()
                 try:
-                    report["backup"] = await self.send_backup(max_fetch=max_fetch)
+                    report["backup"] = await self.send_all_backups(max_fetch=max_fetch)
                 except Exception as e:
                     log.exception("Не удалось отправить резервную копию")
                     report["backup"] = f"ошибка: {e}"
@@ -195,7 +193,7 @@ class Notifier:
         if not with_backup:          # быстрый режим для внешнего будильника (лимит 30 с)
             return report
         try:
-            report["backup"] = await self.send_backup(max_fetch=max_fetch)
+            report["backup"] = await self.send_all_backups(max_fetch=max_fetch)
         except Exception as e:
             log.exception("Не удалось отправить резервную копию")
             report["backup"] = f"ошибка: {e}"
@@ -205,14 +203,25 @@ class Notifier:
         """Совместимость: раньше — сводка просроченного; теперь это часть утреннего плана."""
         await self.send_morning_plan()
 
-    async def send_backup(self, force: bool = False, max_fetch: int | None = None) -> str:
-        """Резервная копия в личный чат владельца (настраивается командой /backup_here).
-        Без force — не чаще раза в день. Возвращает короткий итог для логов/ответа."""
-        chat = await self.db.get_setting("backup_chat_id")
+    async def send_all_backups(self, force: bool = False, max_fetch: int | None = None) -> str:
+        """Резервные копии всех магазинов — каждому свою, его администратору."""
+        results = []
+        for chat_id in await self.group_chats():
+            try:
+                results.append(await self.send_backup(chat_id, force=force, max_fetch=max_fetch))
+            except Exception as e:
+                log.exception("Не удалось отправить резервную копию магазина %s", chat_id)
+                results.append(f"ошибка: {e}")
+        return "; ".join(results) or "нет подключённых магазинов"
+
+    async def send_backup(self, store_chat: int, force: bool = False, max_fetch: int | None = None) -> str:
+        """Резервная копия ОДНОГО магазина — только его товары — в личный чат его администратора
+        (настраивается командой /backup_here). Без force — не чаще раза в день."""
+        chat = await self.db.get_setting(f"backup_chat_id:{store_chat}")
         if not chat:
             return "не настроено, куда присылать копии (/backup_here в личном чате с ботом)"
         today = self.today()
-        if not force and await self.db.get_setting("backup_last_day") == today.isoformat():
+        if not force and await self.db.get_setting(f"backup_last_day:{store_chat}") == today.isoformat():
             return "сегодняшняя копия уже отправлена"
         loop = asyncio.get_running_loop()
 
@@ -228,15 +237,18 @@ class Notifier:
                 return None
 
         photo_dir = os.path.join(os.path.dirname(self.db.path), "photos")
-        data, name, st = await asyncio.to_thread(build_backup, self.db.path, photo_dir, today, fetch_photo, max_fetch)
-        caption = (f"💾 <b>Резервная копия {today.strftime('%d.%m.%Y')}</b>\n"
+        store = await self.db.get_store(store_chat)
+        data, name, st = await asyncio.to_thread(build_backup, self.db.path, photo_dir, today, fetch_photo,
+                                                 max_fetch, store_chat, (store or {}).get("name"))
+        caption = (f"💾 <b>Резервная копия {today.strftime('%d.%m.%Y')}</b>"
+                   + (f" — {html.escape(store['name'])}" if store and store.get("name") else "") + "\n"
                    f"Товаров: {st['total']} (на полке {st['open']}), фото: {st['photos']}.\n"
                    + (f"Ещё {st['total'] - st['photos']} фото докачаю в следующих копиях.\n"
                       if st['photos'] < st['total'] and max_fetch is not None else "") +
                    "Внутри: база, таблица для Excel и фото. Как восстановить — в файле ПРОЧТИ.txt.")
         await self.bot.send_document(int(chat), BufferedInputFile(data, name), caption=caption,
                                      disable_notification=True)
-        await self.db.set_setting("backup_last_day", today.isoformat())
+        await self.db.set_setting(f"backup_last_day:{store_chat}", today.isoformat())
         return f"копия отправлена: {name}, {len(data) // 1024} КБ"
 
     async def loop(self) -> None:

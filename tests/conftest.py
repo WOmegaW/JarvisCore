@@ -37,7 +37,7 @@ os.environ.pop("PROXY_URL", None)
 from aiogram.client.session.base import BaseSession  # noqa: E402
 from aiogram.exceptions import TelegramNetworkError  # noqa: E402
 from aiogram.types import (  # noqa: E402
-    Chat, ChatMemberLeft, ChatMemberMember, Message, PhotoSize, User,
+    Chat, ChatMemberLeft, ChatMemberMember, ChatMemberOwner, Message, PhotoSize, User,
 )
 
 
@@ -49,12 +49,14 @@ class FakeTelegram(BaseSession):
         self.calls: list[tuple[str, object]] = []
         self.fail: dict[str, int] = {}      # имя метода → сколько раз подряд «упасть»
         self.members = {USER_ID}            # кто состоит в группе
+        self.admins = {USER_ID}             # кто администратор группы
         self._next_file = 0
 
     def reset(self):
         self.calls.clear()
         self.fail.clear()
         self.members = {USER_ID}
+        self.admins = {USER_ID}
 
     def names(self) -> list[str]:
         return [n for n, _ in self.calls]
@@ -81,6 +83,8 @@ class FakeTelegram(BaseSession):
             return User(id=123456, is_bot=True, first_name="MixAlmacén", username="mixalmacen_bot")
         if name == "GetChatMember":
             u = User(id=method.user_id, is_bot=False, first_name="x")
+            if method.user_id in self.admins:
+                return ChatMemberOwner(user=u, is_anonymous=False)
             return ChatMemberMember(user=u) if method.user_id in self.members else ChatMemberLeft(user=u)
         if name == "SendPhoto":
             self._next_file += 1
@@ -136,9 +140,12 @@ def make_init_data(user_id: int = USER_ID, start_param: str = str(CHAT), auth_da
 def clean_state():
     """Каждый тест — с пустой базой и чистым журналом Telegram."""
     con = sqlite3.connect(os.environ["DB_PATH"])
-    for t in ("products", "events", "fsm", "settings"):
+    for t in ("products", "events", "fsm", "settings", "stores"):
         con.execute(f"DELETE FROM {t}")
     con.execute("DELETE FROM sqlite_sequence")   # номера товаров снова с #1
+    # подключён один магазин — тестовая группа CHAT (как у владельца после обновления)
+    con.execute("INSERT INTO stores (chat_id, name) VALUES (?, 'MixMarkt Base')", (CHAT,))
+    con.execute("INSERT INTO settings (key, value) VALUES ('stores_v1', '1')")
     import shutil
     shutil.rmtree(os.path.join(os.path.dirname(os.environ["DB_PATH"]), "photos"), ignore_errors=True)
     con.commit()
@@ -196,9 +203,10 @@ class ChatSim:
         r = self.client.post("/webhook", json=update, headers=self.headers)
         assert r.status_code == 200
 
-    def message(self, text=None, photo=None, caption=None, private=False, user_id=USER_ID):
+    def message(self, text=None, photo=None, caption=None, private=False, user_id=USER_ID,
+                chat_id=CHAT, title="Shop"):
         chat = ({"id": user_id, "type": "private", "first_name": "Аня"} if private
-                else {"id": CHAT, "type": "supergroup", "title": "Shop"})
+                else {"id": chat_id, "type": "supergroup", "title": title})
         m = {"message_id": self.n + 1, "date": 1700000000, "chat": chat,
              "from": {"id": user_id, "is_bot": False, "first_name": "Аня"}}
         if text is not None:
@@ -211,11 +219,12 @@ class ChatSim:
                 m["caption"] = caption
         self._post({"message": m})
 
-    def button(self, data):
+    def button(self, data, chat_id=CHAT, user_id=USER_ID, private=False):
+        c = {"id": user_id, "type": "private"} if private else {"id": chat_id, "type": "supergroup"}
         self._post({"callback_query": {
             "id": "cb1", "chat_instance": "x", "data": data,
-            "from": {"id": USER_ID, "is_bot": False, "first_name": "Аня"},
-            "message": {"message_id": 50, "date": 1700000000, "chat": {"id": CHAT, "type": "supergroup"},
+            "from": {"id": user_id, "is_bot": False, "first_name": "Аня"},
+            "message": {"message_id": 50, "date": 1700000000, "chat": c,
                         "photo": [{"file_id": "F", "file_unique_id": "u", "width": 1, "height": 1}],
                         "caption": "НАПОМИНАНИЕ"}}})
 

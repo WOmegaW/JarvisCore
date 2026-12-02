@@ -31,29 +31,32 @@ COMMANDS = [
 ]
 
 
-class AllowedChatsMiddleware(BaseMiddleware):
-    """Пропускает только сообщения из разрешённых групп (если список задан).
-    Команда /id работает везде — чтобы можно было узнать ID группы.
-    В личном чате с ботом разрешены служебные команды (резервные копии) — права
-    проверяет сам обработчик (человек должен состоять в рабочей группе)."""
+class StoresMiddleware(BaseMiddleware):
+    """Бот работает только в подключённых магазинах (группах). Остальное:
+    - в неподключённой группе — только команды подключения (/connect, /start, /help, /id);
+    - в личном чате — служебные команды (резервные копии, владелец, список магазинов);
+      права проверяет сам обработчик."""
 
-    PRIVATE_COMMANDS = ("/start", "/help", "/backup_here", "/backup", "/id")
+    GROUP_FREE = ("/connect", "/start", "/help", "/id")
+    PRIVATE_COMMANDS = ("/start", "/help", "/backup_here", "/backup", "/id", "/owner", "/stores")
+    PRIVATE_CALLBACKS = ("store_ok:", "store_no:")
 
-    def __init__(self, allowed: frozenset[int]):
-        self.allowed = allowed
+    def __init__(self, db: Database):
+        self.db = db
 
     async def __call__(self, handler: Callable[[TelegramObject, dict[str, Any]], Awaitable[Any]],
                        event: TelegramObject, data: dict[str, Any]) -> Any:
-        if not self.allowed:
-            return await handler(event, data)
         if isinstance(event, Message):
             text = event.text or ""
-            private_ok = event.chat.type == "private" and text.startswith(self.PRIVATE_COMMANDS)
-            if event.chat.id not in self.allowed and not text.startswith("/id") and not private_ok:
-                return None
-        elif isinstance(event, CallbackQuery) and event.message:
-            if event.message.chat.id not in self.allowed:
-                return None
+            if event.chat.type == "private":
+                return await handler(event, data) if text.startswith(self.PRIVATE_COMMANDS) else None
+            if await self.db.get_store(event.chat.id):
+                return await handler(event, data)
+            return await handler(event, data) if text.startswith(self.GROUP_FREE) else None
+        if isinstance(event, CallbackQuery) and event.message:
+            if event.message.chat.type == "private":
+                return await handler(event, data) if (event.data or "").startswith(self.PRIVATE_CALLBACKS) else None
+            return await handler(event, data) if await self.db.get_store(event.message.chat.id) else None
         return await handler(event, data)
 
 
@@ -66,6 +69,7 @@ def make_bot(cfg: Config) -> Bot:
 async def make_db(cfg: Config) -> Database:
     db = Database(cfg.db_path)
     await db.init()
+    await db.ensure_stores(cfg.allowed_chat_ids)
     return db
 
 
@@ -73,7 +77,7 @@ async def make_dispatcher(cfg: Config, db: Database) -> Dispatcher:
     storage = SQLiteStorage(cfg.db_path)
     await storage.init()
     dp = Dispatcher(storage=storage, cfg=cfg, db=db)
-    dp.message.outer_middleware(AllowedChatsMiddleware(cfg.allowed_chat_ids))
-    dp.callback_query.outer_middleware(AllowedChatsMiddleware(cfg.allowed_chat_ids))
+    dp.message.outer_middleware(StoresMiddleware(db))
+    dp.callback_query.outer_middleware(StoresMiddleware(db))
     dp.include_router(router)
     return dp

@@ -6,7 +6,7 @@ import zipfile
 
 import flask_app
 from bot.backup import build_backup, restore_from_zip
-from conftest import USER_ID, add_product
+from conftest import CHAT, USER_ID, add_product
 
 
 def ddmmyyyy(n):
@@ -69,12 +69,12 @@ def test_backup_here_and_command(client, auth, chat, tg):
     chat.message("/backup")                                       # из группы — копия уходит в личку
     doc, _ = zip_of(tg)
     assert doc.chat_id == USER_ID
-    assert "отправлена владельцу" in tg.texts("SendMessage")[-1]
+    assert "отправлена администратору" in tg.texts("SendMessage")[-1]
 
 
 def test_stranger_cannot_get_backups(chat, tg):
     chat.message("/backup_here", private=True, user_id=999)
-    assert "только сотрудникам" in tg.texts()[-1]
+    assert "администратор группы" in tg.texts()[-1]
     assert "SendDocument" not in tg.names()
 
 
@@ -88,9 +88,9 @@ def test_daily_backup_once_a_day(client, auth, chat, tg):
     add_product(client, auth)
     chat.message("/backup_here", private=True)
     tg.calls.clear()
-    assert "уже отправлена" in flask_app.run(flask_app.notifier.send_backup())
+    assert "уже отправлена" in flask_app.run(flask_app.notifier.send_backup(CHAT))
     assert "SendDocument" not in tg.names()
-    flask_app.run(flask_app.notifier.send_backup(force=True))
+    flask_app.run(flask_app.notifier.send_backup(CHAT, force=True))
     assert "SendDocument" in tg.names()
 
 

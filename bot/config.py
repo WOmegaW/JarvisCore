@@ -22,6 +22,7 @@ class Config:
     proxy: str | None
     webhook_secret: str
     webapp_enabled: bool
+    owner_ids: frozenset[int]
 
 
 def load_config() -> Config:
@@ -51,4 +52,5 @@ def load_config() -> Config:
         webhook_secret=os.getenv("WEBHOOK_SECRET", "").strip()
         or hashlib.sha256(token.encode()).hexdigest()[:32],
         webapp_enabled=os.getenv("WEBAPP", "1").strip() not in {"0", "false", "no", ""},
+        owner_ids=frozenset(int(x) for x in os.getenv("BOT_OWNER_IDS", "").replace(" ", "").split(",") if x),
     )

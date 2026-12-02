@@ -82,8 +82,8 @@ def create_blueprint(cfg: Config, db: Database, bot: Bot, notifier: Notifier,
         if not param.lstrip("-").isdigit():
             abort(400, "Откройте приложение кнопкой из рабочей группы (/app)")
         chat_id = int(param)
-        if cfg.allowed_chat_ids and chat_id not in cfg.allowed_chat_ids:
-            abort(403, "Эта группа не подключена к боту")
+        if not run(db.get_store(chat_id)):
+            abort(403, "Этот магазин не подключён к боту. В группе магазина напишите /connect")
         user = data.user
         if user is None:
             abort(401, "Нет данных пользователя")
@@ -154,8 +154,9 @@ def create_blueprint(cfg: Config, db: Database, bot: Bot, notifier: Notifier,
         chat_id, name = auth()
         today = notifier.today()
         products = run(db.list_open(chat_id))
+        store = run(db.get_store(chat_id)) or {}
         return jsonify(
-            me=name, today=today.isoformat(), app_version=app_version,
+            me=name, store_name=store.get("name") or "MixMarkt Base", today=today.isoformat(), app_version=app_version,
             discount_days=cfg.discount_days_before, discount_percent=cfg.discount_percent,
             products=[to_json(p, today) for p in products],
         )

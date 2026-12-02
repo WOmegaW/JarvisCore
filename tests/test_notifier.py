@@ -146,7 +146,7 @@ def test_plan_only_for_external_alarm(client, auth, tg, monkeypatch):
     """cron-job.org вызывает /__daily?part=plan — только план, без долгой резервной копии."""
     monkeypatch.setenv("DEPLOY_SECRET", "s3cret-value-123456")
     add_product(client, auth, expiry_days=1)
-    flask_app.run(flask_app.notifier.db.set_setting("backup_chat_id", "7"))
+    flask_app.run(flask_app.notifier.db.set_setting(f"backup_chat_id:{CHAT}", "7"))
     tg.calls.clear()
     at(monkeypatch, 9)
     r = client.post("/__daily?part=plan", headers={"X-Deploy-Secret": "s3cret-value-123456"}).get_json()
@@ -158,7 +158,7 @@ def test_daily_answers_fast_and_backup_goes_after(client, auth, tg, monkeypatch)
     """Будильник получает ответ сразу (план), а резервная копия уходит уже после ответа."""
     monkeypatch.setenv("DEPLOY_SECRET", "s3cret-value-123456")
     add_product(client, auth, expiry_days=1)
-    flask_app.run(flask_app.notifier.db.set_setting("backup_chat_id", "7"))
+    flask_app.run(flask_app.notifier.db.set_setting(f"backup_chat_id:{CHAT}", "7"))
     tg.calls.clear()
     at(monkeypatch, 9)
     r = client.post("/__daily", headers={"X-Deploy-Secret": "s3cret-value-123456"})
