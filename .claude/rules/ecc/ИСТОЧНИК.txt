@@ -1,0 +1,1 @@
+Правила из ECC v2.2.3 (github.com/affaan-m/ECC, коммит 4adeee6), лицензия MIT. Наборы: common, python, web.
