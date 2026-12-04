@@ -50,7 +50,8 @@ GitHub Actions morning.yml (07:07, 08:07, 08:37 UTC) ──► POST /__daily —
   `https://carbonara.pythonanywhere.com`, проект в `~/JarvisCore`, venv `~/venv` (Python 3.12),
   WSGI-файл `/var/www/carbonara_pythonanywhere_com_wsgi.py` импортирует `flask_app.app`.
 - Режим polling (`python -m bot.main`) остался для VPS/своего ПК; на PythonAnywhere не используется.
-- Ветка разработки: `claude/telegram-expiry-tracking-bot-6eeciw` (она же основная в GitHub).
+- GitHub: `WOmegaW/telegram-bots` (до 04.12.2026 — `JarvisCore`; папка на сервере осталась `~/JarvisCore`).
+  Ветка разработки: `claude/telegram-expiry-tracking-bot-6eeciw` (она же основная в GitHub).
 
 ### Файлы
 | Путь | Что |

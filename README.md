@@ -86,7 +86,7 @@ docker run -d --restart=always --env-file .env -v $(pwd)/data:/app/data expiry-b
 1. Зарегистрируйтесь на pythonanywhere.com (тариф *Beginner*, бесплатный).
 2. **Consoles → Bash** и выполните по очереди (`ТОКЕН` — токен от @BotFather):
    ```bash
-   git clone -b claude/telegram-expiry-tracking-bot-6eeciw https://github.com/WOmegaW/JarvisCore
+   git clone -b claude/telegram-expiry-tracking-bot-6eeciw https://github.com/WOmegaW/telegram-bots JarvisCore
    cd JarvisCore
    python3.12 -m venv ~/venv && ~/venv/bin/pip install -r requirements.txt
    echo "BOT_TOKEN=ТОКЕН" > .env && echo "PROXY_URL=http://proxy.server:3128" >> .env
