@@ -48,7 +48,18 @@
 | Видео и моушн-ролики | `remotion-video-creation` (в нём есть 3D), `manim-video`, `video-editing` |
 | 3D-модели: персонажи, скелеты, позы | `blender-motion-state-inspection` (проверка в Blender), `tasteforge-video` (поиск и подбор 3D-ассетов) |
 
-### Чего в ECC нет (честно)
+### Установлено дополнительно (2026-12-04, проверено антивирусом и вручную; источники — `.claude/skills/_ИСТОЧНИКИ/ИСТОЧНИКИ.md`)
+| Задача | Навык |
+|---|---|
+| 3D на сайте: сцена, камера, свет, материалы | `threejs-fundamentals`, `threejs-geometry`, `threejs-materials`, `threejs-lighting`, `threejs-textures` |
+| 3D: анимация, модели, мышь, шейдеры, эффекты | `threejs-animation`, `threejs-loaders`, `threejs-asset-pipeline`, `threejs-interaction`, `threejs-shaders`, `threejs-postprocessing` |
+| 3D: скорость и React | `threejs-performance`, `threejs-react-three-fiber`, `threejs-webgl`, `web3d-integration-patterns` |
+| Анимация при прокрутке | `gsap-scrolltrigger` |
+| Лёгкие 3D-фоны и эффекты (без тяжёлого three.js) | `lightweight-3d-effects` |
+| Дизайн «дорого, не шаблонно», детали взаимодействия | `design-taste-frontend`, `emil-design-eng`, `modern-web-design` |
+| Принципы анимации (Disney) для сайтов | `web-motion-design` |
+
+### Чего в ECC нет (честно) — 3D на сайте теперь закрыт навыками выше
 - **Нет навыка по 3D на сайте** (three.js, WebGL, шейдеры). Если понадобится, подберу отдельно
   (`SearchSkills` / `SearchMcpRegistry`) или напишу вручную.
 - **Motion-навыки рассчитаны на React/Next.js** (`motion/react`). У нас один файл

@@ -10,6 +10,7 @@
 - Serverless (`miniapp/`) готов, но бот всё ещё в листе ожидания Telegram Serverless.
 - Установлен набор **ECC** (everything-claude-code v2.2.3): плагин `ecc@ecc` подключается из
   `.claude/settings.json` в каждой сессии, правила — `.claude/rules/ecc/` (common, python, web).
+- Установлено 21 стороннее дизайн-3D-motion-навыков в `.claude/skills/` (источники и проверка — `_ИСТОЧНИКИ/ИСТОЧНИКИ.md`).
 - Облачная среда **JarvisCore** (личная): открыт `speech.platform.bing.com` для озвучки `edge-tts`.
 
 ## Открытые вопросы / ждём владельца
