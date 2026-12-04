@@ -11,7 +11,7 @@
 - Установлен набор **ECC** (everything-claude-code v2.2.3): плагин `ecc@ecc` подключается из
   `.claude/settings.json` в каждой сессии, правила — `.claude/rules/ecc/` (common, python, web).
 - Установлено 21 стороннее дизайн-3D-motion-навыков в `.claude/skills/` (источники и проверка — `_ИСТОЧНИКИ/ИСТОЧНИКИ.md`).
-- Облачная среда **JarvisCore** (личная): открыт `speech.platform.bing.com` для озвучки `edge-tts`.
+- Облачная среда **JarvisCore** (личная): открыт `speech.platform.bing.com` для озвучки `edge-tts` и `database.clamav.net` для антивируса ClamAV (в новой сессии: `apt-get update && apt-get install -y clamav`, затем `freshclam --user=root --datadir=/tmp/clamdb`, скан — `clamscan --database=/tmp/clamdb -r -i папка`). Перед установкой любых чужих навыков — скан + просмотр.
 
 ## Открытые вопросы / ждём владельца
 
